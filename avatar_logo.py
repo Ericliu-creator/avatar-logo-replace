@@ -19,9 +19,9 @@ if __name__ == "__main__":
     os.environ["MKL_NUM_THREADS"] = "1"
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 VIDEO_TYPES = (".mp4", ".mov")
 IMAGE_TYPES = (".jpg", ".jpeg", ".png")
 FF = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "2", "-threads", "2"]
@@ -73,6 +73,247 @@ def validate_quad(q, size):
     check((crosses > 1e-4).all(), "Quad must be convex, clockwise: TL, TR, BR, BL")
 
 
+def integer_frame(n, count, label):
+    check(type(n) is int and 0 <= n < count, f"{label} must be an integer in [0,{count-1}]")
+    return n
+
+
+def interval(item, count, label):
+    check(isinstance(item, (tuple, list)) and len(item) == 2, f"{label} needs [start,end]")
+    a, b = [integer_frame(x, count, label) for x in item]
+    check(a <= b, f"{label} start must not exceed end")
+    return a, b
+
+
+def polygon_points(points, size):
+    q = np.asarray(points)
+    check(q.ndim == 2 and 3 <= q.shape[0] <= 128 and q.shape[1] == 2
+          and q.dtype.kind in "iuf", "Occlusion polygon needs 3–128 numeric [x,y] points")
+    q = q.astype(float)
+    check(np.isfinite(q).all() and (q >= 0).all() and (q <= size).all(),
+          "Occlusion polygon exceeds canvas bounds")
+    nxt = np.roll(q, -1, axis=0)
+    check(abs(np.sum(q[:, 0]*nxt[:, 1]-q[:, 1]*nxt[:, 0])) >= 1, "Occlusion polygon has no area")
+    return q
+
+
+class Occlusion:
+    def __init__(self, data, size, count):
+        check(isinstance(data, dict), "Each occlusion must be an object")
+        self.a, self.b = interval([data.get("start"), data.get("end")], count, "Occlusion interval")
+        self.ids, self.shapes, self.size = [], [], size
+        keys = data.get("keyframes")
+        check(isinstance(keys, list) and keys, "Occlusion needs keyframes")
+        for k in keys:
+            check(isinstance(k, dict), "Each occlusion keyframe needs frame and polygon")
+            n = integer_frame(k.get("frame"), count, "Occlusion keyframe")
+            q = polygon_points(k.get("polygon"), size)
+            check(self.a <= n <= self.b and (not self.ids or n > self.ids[-1]),
+                  "Occlusion keyframes must be ordered within their interval")
+            check(not self.shapes or len(q) == len(self.shapes[0]),
+                  "Occlusion polygon keyframes must have equal vertex counts")
+            self.ids.append(n)
+            self.shapes.append(q)
+
+    def at(self, n):
+        if not self.a <= n <= self.b:
+            return None
+        i = bisect_right(self.ids, n)
+        if i == 0:
+            return self.shapes[0]
+        if i == len(self.ids):
+            return self.shapes[-1]
+        t = (n-self.ids[i-1])/(self.ids[i]-self.ids[i-1])
+        return polygon_points((1-t)*self.shapes[i-1] + t*self.shapes[i], self.size)
+
+
+def read_tracking(obj):
+    if obj is None:
+        return None
+    check(isinstance(obj, dict) and obj.get("method") == "lk", 'tracking.method must be "lk"')
+    known = {"method", "region_padding", "min_inliers", "fb_max_error", "failure"}
+    check(set(obj).issubset(known), f"Unknown tracking setting(s): {', '.join(sorted(set(obj)-known))}")
+    o = {"region_padding":0.45, "min_inliers":6, "fb_max_error":1.5, "failure":"error", **obj}
+    for k, lo, hi in [("region_padding", 0.05, 1.5), ("fb_max_error", .25, 4.0)]:
+        value = o[k]
+        check(type(value) in (int, float) and lo <= value <= hi,
+              f"tracking.{k} must be a number between {lo} and {hi}")
+    check(type(o["min_inliers"]) is int and 4 <= o["min_inliers"] <= 48,
+          "tracking.min_inliers must be an integer between 4 and 48")
+    check(o["failure"] in ("error","hide"), 'tracking.failure must be "error" or "hide"')
+    return o
+
+
+def compressed_ranges(frames):
+    spans = []
+    for n in frames:
+        if spans and n == spans[-1][-1]+1:
+            spans[-1][-1] = n
+        else:
+            spans.append([n,n])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a,b in spans)
+
+
+def record(n, status, q=None):
+    return {"frame":n, "status":status,
+            "quad":None if q is None else np.round(q, 4).tolist()}
+
+
+def track_step(cv, before, after, q, opt, masks_before, masks_after):
+    """Estimate a bounded local affine step, failing specifically on weak evidence."""
+    h, w = before.shape
+    bounds = q.max(0)-q.min(0)
+    if min(bounds) < 6:
+        return None
+    # A padded version of the user-marked quad, rather than the full torso/background.
+    center = q.mean(0)
+    roi = ((q-center)*(1+2*opt["region_padding"]) + center).round().astype("int32")
+    mask0 = np.zeros((h,w), np.uint8)
+    cv.fillConvexPoly(mask0, roi, 255)
+    for poly in masks_before:
+        cv.fillPoly(mask0, [poly.round().astype("int32")], 0)
+    points = cv.goodFeaturesToTrack(before, maxCorners=100, qualityLevel=.012,
+                                    minDistance=3, mask=mask0, blockSize=5)
+    target_n = opt["min_inliers"]
+    if points is None or len(points) < target_n:
+        return None
+    cfg = dict(winSize=(21,21), maxLevel=3,
+               criteria=(cv.TERM_CRITERIA_EPS|cv.TERM_CRITERIA_COUNT, 24, .01))
+    p1, good1, err = cv.calcOpticalFlowPyrLK(before, after, points, None, **cfg)
+    if p1 is None:
+        return None
+    p0, good0, _ = cv.calcOpticalFlowPyrLK(after, before, p1, None, **cfg)
+    if p0 is None:
+        return None
+    good = (good0[:,0] != 0) & (good1[:,0] != 0) & (err[:,0] < 26)
+    good &= np.linalg.norm((p0-points)[:,0,:], axis=1) <= opt["fb_max_error"]
+    target = p1[:,0,:]
+    good &= np.isfinite(target).all(axis=1)
+    good &= ((target >= 1) & (target <= (w-2,h-2))).all(axis=1)
+    if masks_after:
+        mask1 = np.full((h,w),255,np.uint8)
+        for poly in masks_after:
+            cv.fillPoly(mask1,[poly.round().astype("int32")],0)
+        idx = np.flatnonzero(good)
+        xy = target[idx].round().astype(int)
+        good[idx] &= mask1[xy[:,1],xy[:,0]] > 0
+    a, b = points[:,0,:][good], target[good]
+    if len(a) < max(target_n, math.ceil(.32*len(points))):
+        return None
+    affine, inlier = cv.estimateAffine2D(a,b,method=cv.RANSAC,ransacReprojThreshold=1.6,
+                                        maxIters=2000,confidence=.995,refineIters=10)
+    if affine is None or inlier is None or not np.isfinite(affine).all():
+        return None
+    mask = inlier[:,0] != 0
+    n = int(mask.sum())
+    if n < max(target_n, math.ceil(.60*len(a))):
+        return None
+    samples = a[mask]
+    if (np.ptp(samples,axis=0) < np.maximum(6.,bounds*.20)).any():
+        return None
+    if cv.contourArea(cv.convexHull(samples)) < max(13.,.027*np.prod(bounds)):
+        return None
+    basis, move = affine[:,:2], affine[:,2]
+    if np.linalg.det(basis) <= 0:
+        return None
+    singular = np.linalg.svd(basis, compute_uv=False)
+    if (singular < .72).any() or (singular > 1.38).any() or basis[0,0] < .65:
+        return None
+    out = q @ basis.T + move
+    if np.linalg.norm(out.mean(0)-center) > max(12.,.72*np.linalg.norm(bounds)):
+        return None
+    try:
+        validate_quad(out,(w,h))
+    except ValueError:
+        return None
+    return out
+
+
+def motion_plan(src, track, count, temp_dir):
+    """Bidirectional short-shot tracking; user keyframes always reset the estimate."""
+    try:
+        import cv2 as cv
+    except ImportError:
+        raise ValueError("Install optional tracking: pip install -r requirements-tracking.txt") from None
+    cv.setNumThreads(2)
+    cv.setRNGSeed(1031)
+    w,h = track.size
+    # Track 960px max proxy; never re-encode using this proxy.
+    ratio = min(1.,960/max(w,h))
+    psize = max(1,round(w*ratio)), max(1,round(h*ratio))
+    scale = np.array(psize)/[w,h]
+    check(psize[0] >= 32 and psize[1] >= 32, "Tracking requires minimum 32px dimensions")
+    proxy = temp_dir/"grayscale.bin"
+    run(FF + MOV + [str(src),"-map","0:v:0","-vsync","0","-vf",
+                    f"scale={psize[0]}:{psize[1]}:flags=area,format=gray",
+                    "-threads","2","-f","rawvideo","-n",str(proxy)])
+    check(proxy.stat().st_size == count*psize[0]*psize[1], "Tracking proxy frame count mismatch")
+    frames = np.memmap(proxy,mode="r",dtype=np.uint8,shape=(count,psize[1],psize[0]))
+    exact = dict(zip(track.ids,track.quads))
+    plan = [None]*count
+
+    def walk(start, stop, sign):
+        q = exact[start]*scale
+        result = {}
+        prior = start
+        old_masks = [poly*scale for poly in track.foreground(start)]
+        for n in range(start+sign,stop,sign):
+            masks = [poly*scale for poly in track.foreground(n)]
+            q = track_step(cv,frames[prior],frames[n],q,track.tracking,old_masks,masks)
+            if q is None:
+                break  # Never propagate through a lost frame; other anchor can reacquire.
+            result[n] = q
+            prior,old_masks = n,masks
+        return result
+
+    def take(n, *entries):
+        if track.hidden(n):
+            return record(n, "hidden")
+        if n in exact:
+            return record(n, "anchor", exact[n])
+        entries = [(v,d) for v,d in entries if v is not None]
+        if not entries:
+            return record(n, "tracking_failed")
+        if len(entries) == 1:
+            q = entries[0][0]
+        else:
+            (a,d1),(b,d2) = entries
+            diagonal = np.linalg.norm(np.ptp((a+b)/2,axis=0))
+            if np.max(np.linalg.norm(a-b,axis=1)) > max(3.5, .21*diagonal):
+                return record(n, "tracking_failed")
+            q = (a*d2+b*d1)/(d1+d2)
+        q = q/scale
+        try:
+            validate_quad(q,track.size)
+        except ValueError:
+            return record(n, "tracking_failed")
+        return record(n, "tracked", q)
+
+    left,right = track.ids[0],track.ids[-1]
+    a = walk(left,-1,-1)
+    for n in range(left):
+        plan[n] = take(n, (a.get(n),left-n))
+    b = walk(right,count,1)
+    for n in range(right+1,count):
+        plan[n] = take(n, (b.get(n),n-right))
+    for l,r in zip(track.ids,track.ids[1:]):
+        a,b = walk(l,r,1),walk(r,l,-1)
+        for n in range(l+1,r):
+            plan[n] = take(n, (a.get(n),n-l), (b.get(n),r-n))
+    for n in exact:
+        plan[n] = take(n)
+    del frames
+    fails = [p["frame"] for p in plan if p["status"] == "tracking_failed"]
+    if fails:
+        summary = ("Tracking failed on frame(s) "
+                   + compressed_ranges(fails)
+                   + ". Add keyframes around movement/cuts or set explicit hidden_intervals.")
+        if track.tracking["failure"] == "error":
+            raise ValueError(summary)
+        print(summary + " No overlay rendered on those frames.",file=sys.stderr)
+    return plan
+
+
 class Track:
     def __init__(self, file, logo, size, count):
         data = json.loads(file.read_text(encoding="utf-8-sig"))
@@ -94,6 +335,21 @@ class Track:
             self.ids.append(n)
             self.quads.append(q)
         self.mark = artwork(logo, data.get("patch"), file.parent).convert("RGBa")
+        self.tracking = read_tracking(data.get("tracking"))
+        occ, hidden = data.get("occlusions",[]), data.get("hidden_intervals",[])
+        check(isinstance(occ,list) and isinstance(hidden,list),
+              "occlusions and hidden_intervals must be lists")
+        self.occlusions = [Occlusion(x,size,count) for x in occ]
+        self.hidden_spans = [interval(x,count,"Hidden interval") for x in hidden]
+
+    def foreground(self,n):
+        return [q for o in self.occlusions if (q := o.at(n)) is not None]
+
+    def hidden(self,n):
+        return any(a <= n <= b for a,b in self.hidden_spans)
+
+    def manual_plan(self,n):
+        return record(n,"hidden") if self.hidden(n) else record(n,"manual",self.at(n))
 
     def at(self, n):
         i = bisect_right(self.ids, n)
@@ -107,7 +363,7 @@ class Track:
         return q
 
 
-def project(frame, mark, quad):
+def project(frame, mark, quad, foreground=()):
     """Mutate only the target crop. Coordinates describe pixel edges, not centres."""
     lo = np.floor(quad.min(axis=0)).astype(int)
     hi = np.ceil(quad.max(axis=0)).astype(int)
@@ -126,6 +382,15 @@ def project(frame, mark, quad):
     if ss != 1:
         decal = decal.resize(size, Image.Resampling.LANCZOS)
     decal = decal.convert("RGBA")
+    if foreground:
+        # Preserve original foreground entirely by zeroing replacement opacity under its mask.
+        keep_out = Image.new("L",size)
+        draw = ImageDraw.Draw(keep_out)
+        for poly in foreground:
+            draw.polygon([tuple(p-lo) for p in poly],fill=255)
+        a = decal.getchannel("A")
+        a.paste(0,mask=keep_out)
+        decal.putalpha(a)
     if frame.mode == "RGBA":
         frame.alpha_composite(decal, dest=tuple(map(int, lo)))
     else:
@@ -186,7 +451,9 @@ def audio_check(file):
 def render_video(src, logo, track, out):
     size, fps, count, offset = inspect(src)
     w, h = size
-    path = Track(track, logo, size, count)
+    path = Track(track,logo,size,count)
+    plan = (motion_plan(src,path,count,out.parent) if path.tracking
+            else [path.manual_plan(n) for n in range(count)])
     dec = FF + MOV + [str(src), "-map", "0:v:0", "-vsync", "0", "-threads", "2", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
     enc = FF + ["-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{w}x{h}",
                 "-framerate", str(fps), "-i", "-", "-itsoffset", f"{offset:.9f}"] + MOV + [
@@ -201,7 +468,10 @@ def render_video(src, logo, track, out):
                         buf = reader.stdout.read(w*h*3)
                         check(len(buf) == w*h*3, f"Decode failed at frame {n}")
                         frame = Image.frombytes("RGB", size, buf)
-                        writer.stdin.write(project(frame, path.mark, path.at(n)).tobytes())
+                        q = plan[n]["quad"]
+                        if q is not None:
+                            project(frame,path.mark,np.asarray(q),path.foreground(n))
+                        writer.stdin.write(frame.tobytes())
                     check(not reader.stdout.read(1), "Decoded more frames than expected")
                     writer.stdin.close()
                     check(writer.wait() == 0, "Encode failed; check libx264 and MP4 audio compatibility")
@@ -218,6 +488,7 @@ def render_video(src, logo, track, out):
                                   for (x, s), (y, t) in zip(a, b)),
           "Input audio could not be preserved exactly with its timing; try an MP4 with AAC")
     print(f"{count} frames @ {fps} fps; {len(a)} audio track(s) copied and checked")
+    return plan
 
 
 def extract(src, number, out):
@@ -245,6 +516,7 @@ def main():
         else:
             sub.add_argument("number", type=int)
         sub.add_argument("output", type=Path)
+    render.add_argument("--report", type=Path, help="Write per-frame status and quadrilateral JSON")
     args = p.parse_args()
     src, dst = args.input.absolute(), args.output.absolute()
     kind = src.suffix.lower()
@@ -252,6 +524,11 @@ def main():
     ext = ".mp4" if args.cmd == "render" and kind in VIDEO_TYPES else ".png"
     check(dst.suffix.lower() == ext, f"Output must end in {ext}")
     check(not os.path.lexists(dst), f"Refusing to overwrite {dst}")
+    dest_report = args.report.absolute() if args.cmd == "render" and args.report else None
+    if dest_report:
+        check(dest_report.suffix.lower() == ".json","Report must end in .json")
+        check(not os.path.lexists(dest_report),f"Refusing to overwrite {dest_report}")
+        check(dest_report.parent.is_dir(), "Report parent directory must exist")
     with tempfile.TemporaryDirectory(dir=dst.parent, prefix=".logo-") as tmp:
         out = Path(tmp) / ("result" + ext)
         if args.cmd == "frame":
@@ -259,9 +536,19 @@ def main():
         elif kind in IMAGE_TYPES:
             img = read_image(src)
             path = Track(args.track, args.logo, img.size, 1)
-            project(img, path.mark, path.at(0)).save(out)
+            check(path.tracking is None,"Tracking only applies to video; use manual frame 0")
+            frames = [path.manual_plan(0)]
+            q = frames[0]["quad"]
+            if q is not None:
+                project(img,path.mark,np.asarray(q),path.foreground(0))
+            img.save(out)
         else:
-            render_video(src, args.logo, args.track, out)
+            frames = render_video(src,args.logo,args.track,out)
+        if dest_report:
+            with tempfile.TemporaryDirectory(dir=dest_report.parent,prefix=".logo-report-") as repdir:
+                rep = Path(repdir)/"report.json"
+                rep.write_text(json.dumps({"version":VERSION,"frames":frames},indent=2)+"\n",encoding="utf-8")
+                os.link(rep,dest_report)
         os.link(out, dst)  # publish atomically; never replace a file created during the render
     print(dst)
 

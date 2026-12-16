@@ -1,18 +1,72 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>本地标注 · 数字人服装 Logo 精准替换</title>
 <style>*{box-sizing:border-box}body{font:16px/1.65 system-ui;background:#eaf1f2;color:#172b36;margin:0}main{max-width:1100px;margin:auto;padding:24px}h1{margin-bottom:0}section{background:white;border:1px solid #cadadf;border-radius:12px;padding:14px;margin-top:12px}button{padding:7px 12px;border:0;border-radius:6px;background:#11665b;color:white;cursor:pointer}button:disabled{opacity:.4}canvas{display:block;width:100%;background:#162d3b;cursor:crosshair}label{display:inline-block;margin:5px 12px 5px 0}#n{width:72px}#status{font-weight:600}</style>
-<main><h1>给原始 Logo 标准四角</h1><p>选择逐帧提取的 PNG。按左上、右上、右下、左下点击，保存每一帧的位置。不会上传任何素材。</p>
-<section><label>帧图 <input type="file" accept="image/png" id="f"></label><label>帧号 <input type="number" min="0" step="1" value="0" id="n"></label><label><input type="checkbox" id="use" checked>遮盖旧标<input type="color" value="#e9e6e2" id="color"></label><button id="save" disabled>保存关键帧</button> <button id="undo" disabled>撤销一点</button> <button id="download" disabled>下载 track.json</button><div id="keys"></div></section>
-<section><p id="status" role="status">先选择一张 PNG</p><canvas id="c" width="960" height="540"></canvas></section></main>
+<main><h1>标四角与前景遮挡</h1><p>导入提取的 PNG，填写原始帧号。先标徽章四角；只有需要时才加前景遮挡。页面不会上传任何素材。</p>
+<section><label>帧图 <input type="file" accept="image/png" id="f"></label><label>帧号 <input type="number" min="0" step="1" value="0" id="n"></label>
+<label>标注模式 <select id="mode"><option value="quad">Logo 四角</option><option value="occlusion">前景遮挡</option></select></label>
+<label><input type="checkbox" id="use" checked>遮盖旧标<input type="color" value="#e9e6e2" id="color"></label><br>
+<label><input type="checkbox" id="auto">在视频中自动跟踪衣料</label><label>跟丢时 <select id="failure"><option value="error">停止并提示补标</option><option value="hide">该帧不贴，保留原画面</option></select></label><br>
+<label>遮挡起止帧 <input type="number" min="0" id="start" value="0" aria-label="起始帧"> 到 <input type="number" min="0" id="end" value="0" aria-label="结束帧"></label>
+<button id="hide">添加整段不贴</button><br>
+<button id="save" disabled>保存当前标注</button> <button id="undo" disabled>撤销一点</button> <button id="download" disabled>下载 track.json</button><div id="keys"></div></section>
+<section><p id="status" role="status">先选择一张 PNG</p><canvas id="c" width="960" height="540"></canvas><p>在遮挡模式里沿手边缘取 3–24 点，顺序和点数在同一遮挡区间保持一致。请用能看到胸徽的帧做自动跟踪起点。每个区间必须标明起止；手离开后不要一直覆盖。</p></section></main>
 <script>'use strict';
-const $=s=>document.getElementById(s),c=$('c'),x=c.getContext('2d'),ks=new Map(),order=['左上','右上','右下','左下'];let im,q=[],size;
-function status(s){$('status').textContent=s}
-function draw(){if(!im)return;x.drawImage(im,0,0);const r=Math.max(7,c.width/125);x.strokeStyle='#64ffda';x.lineWidth=Math.max(2,c.width/500);if(q.length){x.beginPath();q.forEach(([a,b],i)=>i?x.lineTo(a,b):x.moveTo(a,b));if(q.length===4)x.closePath();x.stroke();}q.forEach(([a,b],i)=>{x.beginPath();x.arc(a,b,r,0,6.284);x.fillStyle='#132c38';x.fill();x.stroke();x.fillStyle='white';x.textAlign='center';x.textBaseline='middle';x.font='bold '+r+'px system-ui';x.fillText(i+1,a,b);});$('save').disabled=q.length!==4;$('undo').disabled=!q.length;status(q.length===4?'四角已标齐，请保存':'请点'+order[q.length]+'角');}
-function keys(){$('keys').replaceChildren();for(const k of [...ks.keys()].sort((a,b)=>a-b)){const bt=document.createElement('button');bt.textContent='删除帧 '+k;bt.onclick=()=>{ks.delete(k);keys();};$('keys').append(bt,' ');}$('download').disabled=!ks.size;}
-$('f').onchange=()=>{const src=$('f').files[0];if(!src)return;const u=URL.createObjectURL(src),p=new Image();p.onerror=()=>{URL.revokeObjectURL(u);status('PNG 无法打开');};p.onload=()=>{URL.revokeObjectURL(u);if(ks.size&&(size[0]!==p.naturalWidth||size[1]!==p.naturalHeight)){status('请使用同一尺寸的帧');return;}im=p;c.width=p.naturalWidth;c.height=p.naturalHeight;q=[];draw();};p.src=u;};
-c.onclick=e=>{if(!im||q.length>=4)return;const b=c.getBoundingClientRect();q.push([Math.min(c.width,Math.max(0,Math.round((e.clientX-b.left)/b.width*c.width))),Math.min(c.height,Math.max(0,Math.round((e.clientY-b.top)/b.height*c.height)))]);draw();};
-$('undo').onclick=()=>{q.pop();draw()};
-$('save').onclick=()=>{const n=$('n').valueAsNumber;if(!Number.isSafeInteger(n)||n<0){status('帧号必须是非负整数');return;}
-if(!q.every((a,i)=>{const b=q[(i+1)%4],z=q[(i+2)%4];return (b[0]-a[0])*(z[1]-b[1])-(b[1]-a[1])*(z[0]-b[0])>0;})){status('四角顺序不对，或四边形无效');return;}
-size=[c.width,c.height];ks.set(n,q.map(p=>[...p]));keys();status('已保存帧 '+n);};
-$('download').onclick=()=>{const d={width:size[0],height:size[1],keyframes:[...ks].sort((a,b)=>a[0]-b[0]).map(([frame,quad])=>({frame,quad}))};if($('use').checked)d.patch=$('color').value;const u=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='track.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+const $=s=>document.getElementById(s), c=$('c'), x=c.getContext('2d'), ks=new Map(), os=new Map(), hidden=[], order=['左上','右上','右下','左下'];
+let im,q=[],size;
+const integer=n=>Number.isSafeInteger(n)&&n>=0, value=id=>$(id).valueAsNumber, overlay=()=>$('mode').value==='occlusion';
+const status=s=>$('status').textContent=s;
+const validRange=()=>{const a=value('start'),b=value('end');return integer(a)&&integer(b)&&a<=b?[a,b]:null;};
+function draw(){
+ if(!im)return; x.drawImage(im,0,0);const r=Math.max(7,c.width/125), occ=overlay();
+ x.strokeStyle=occ?'#ffc466':'#64ffda';x.lineWidth=Math.max(2,c.width/500);
+ if(q.length){x.beginPath();q.forEach(([a,b],i)=>i?x.lineTo(a,b):x.moveTo(a,b));if((occ&&q.length>=3)||q.length===4)x.closePath();x.stroke();}
+ q.forEach(([a,b],i)=>{x.beginPath();x.arc(a,b,r,0,6.284);x.fillStyle='#132c38';x.fill();x.stroke();x.fillStyle='white';x.textAlign='center';x.textBaseline='middle';x.font='bold '+r+'px system-ui';x.fillText(i+1,a,b);});
+ $('save').disabled=occ?q.length<3:q.length!==4;$('undo').disabled=!q.length;
+ status(occ?'沿前景边缘按顺序标点，至少三点。':q.length===4?'四角已标齐，请保存':'请点'+order[q.length]+'角');
+}
+function addButton(label,fn){
+ const bt=document.createElement('button');bt.textContent=label;bt.onclick=fn;
+ $('keys').append(bt,' ');
+}
+function keys(){
+ $('keys').replaceChildren();
+ for(const k of [...ks.keys()].sort((a,b)=>a-b))addButton('删除四角 '+k,()=>{ks.delete(k);keys();});
+ for(const [id,o] of os)for(const k of o.keyframes.keys())addButton('删除遮挡 '+id+' / '+k,()=>{o.keyframes.delete(k);if(!o.keyframes.size)os.delete(id);keys();});
+ for(const h of hidden)addButton('取消不贴 '+h.join('–'),()=>{hidden.splice(hidden.indexOf(h),1);keys();});
+ $('download').disabled=!ks.size;
+}
+$('mode').onchange=()=>{q=[];draw();};
+$('f').onchange=()=>{
+ const src=$('f').files[0];if(!src)return;const u=URL.createObjectURL(src),p=new Image();
+ p.onerror=()=>{URL.revokeObjectURL(u);status('PNG 无法打开');};
+ p.onload=()=>{URL.revokeObjectURL(u);if((ks.size||os.size)&&size&&(size[0]!==p.naturalWidth||size[1]!==p.naturalHeight)){status('请使用同一尺寸的帧');return;}im=p;c.width=p.naturalWidth;c.height=p.naturalHeight;q=[];draw();};p.src=u;
+};
+c.onclick=e=>{if(!im||q.length>=(overlay()?24:4))return;const b=c.getBoundingClientRect();q.push([Math.min(c.width,Math.max(0,Math.round((e.clientX-b.left)/b.width*c.width))),Math.min(c.height,Math.max(0,Math.round((e.clientY-b.top)/b.height*c.height)))]);draw();};
+$('undo').onclick=()=>{q.pop();draw();};
+$('hide').onclick=()=>{const h=validRange();if(!h){status('起止帧有误');return;}if(hidden.some(([a,b])=>h[0]<=b&&h[1]>=a)){status('已有重叠的不贴区间，请先删除旧区间');return;}hidden.push(h);keys();status('已添加不贴范围 '+h.join('–'));};
+$('save').onclick=()=>{
+ const n=value('n');if(!im||!integer(n)){status('帧号必须是非负整数');return;}
+ if(overlay()){
+  const h=validRange();if(!h||n<h[0]||n>h[1]){status('当前帧需在遮挡起止范围内。');return;}
+  const area=Math.abs(q.reduce((tot,[a,b],i)=>{const [u,v]=q[(i+1)%q.length];return tot+a*v-u*b;},0));
+  if(q.length<3||area<1){status('遮挡多边形无效，请重新标点。');return;}
+  const id=h.join('–'), o=os.get(id)||{start:h[0],end:h[1],keyframes:new Map()};
+  if([...o.keyframes].some(([k,p])=>k!==n&&p.length!==q.length)){status('同一区间里的遮挡标注必须用相同点数。');return;}
+  o.keyframes.set(n,q.map(p=>[...p]));os.set(id,o);
+ }else{
+  if(q.length!==4||!q.every((a,i)=>{const b=q[(i+1)%4],z=q[(i+2)%4];return (b[0]-a[0])*(z[1]-b[1])-(b[1]-a[1])*(z[0]-b[0])>0;})){status('四角无效，按左上、右上、右下、左下重新标。');return;}
+  ks.set(n,q.map(p=>[...p]));
+ }
+ size=[c.width,c.height];keys();status('已保存帧 '+n);
+};
+const fromMap=(table,key)=>[...table].sort((a,b)=>a[0]-b[0]).map(([frame,p])=>({frame,[key]:p}));
+$('download').onclick=()=>{
+ if(!ks.size)return;
+ const d={width:size[0],height:size[1],keyframes:fromMap(ks,'quad')};
+ if($('use').checked)d.patch=$('color').value;
+ if($('auto').checked)d.tracking={method:'lk',failure:$('failure').value};
+ if(os.size)d.occlusions=[...os.values()].sort((a,b)=>a.start-b.start).map(o=>({start:o.start,end:o.end,keyframes:fromMap(o.keyframes,'polygon')}));
+ if(hidden.length)d.hidden_intervals=hidden.sort((a,b)=>a[0]-b[0]);
+ const u=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=u;a.download='track.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
+};
 </script></html>

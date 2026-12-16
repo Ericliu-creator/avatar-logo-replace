@@ -1,6 +1,6 @@
 # 数字人服装 Logo 精准替换
 
-Offline tool to replace garbled clothing logos in AI avatar videos with original artwork. **v0.1.0**
+Offline tool to replace garbled clothing logos in AI avatar videos with original artwork. **v0.2.0**
 
 AI 能生成人和衣服，却常把胸前的 Logo 画成乱码。本工具只在标注的服装区域覆盖旧标，按关键帧把标准 PNG 透视贴回去；不重绘人物、不重新配音、全程本地处理。
 
@@ -34,6 +34,37 @@ python -m unittest discover -s tests -v
 
 - `patch` 可为纯色或与 JSON 同目录的透明布料补片 PNG。省略就只贴新图；新图有透明空隙时，旧字可能露出，需单独补底。
 - 四角按图像原始像素定义，帧号从 0 开始。关键帧之间线性插值，首尾以外沿用最近标注。跨镜头请拆开处理。
-- 首版不做自动跟踪、非刚性衣褶或手部遮挡。变帧率、HDR、旋转标记不支持。视频会重编码，合成区域外不重绘但不承诺压缩后像素完全相同；支持的原始音轨直接复制并校验。不适用时明确报错。
+- 第三方图稿不会发送到服务。面料折叠、半透明遮挡仍需要人工核查。变帧率、HDR、旋转标记不支持。视频会重编码，合成区域外不重绘但不承诺压缩后像素完全相同；支持的原始音轨直接复制并校验。不适用时明确报错。
+
+## v0.2：位移跟踪与前景遮挡
+
+[5 秒对比：衣料位移与前景遮挡](demo/preview/motion-v0.2.mp4)
+
+普通四角插值适合短而平稳的镜头；人物明显横移或转身时，勾选「在视频中自动跟踪衣料」：
+
+```sh
+python -m pip install -r requirements-tracking.txt
+python avatar_logo.py render input.mp4 official-logo.png track.json output.mp4 --report track-report.json
+```
+
+- 仍然在确定徽章位置的帧上标四角。工具在锚点之间跟踪衣料纹理；你补标的四角优先。建议在转身前后各补一帧。完全白平料、剧烈形变、反光、快切可能无法追踪。发现跟丢，默认停止并报帧号；也可选择该帧不贴而保留原画面，原错标可能随之露出。不要跨剪辑强跟。
+- 手、头发或平板挡住徽章：把标注模式切到「前景遮挡」，设置起止帧并沿遮挡物边缘标点。区间内多帧用相同顶点数量和顺序；边界上先把前景遮住。工具保留遮挡范围内的原画面，Logo 不会盖到手上。整枚徽章看不见时，直接添加该区间「不贴」。
+- 这不是自动抠手或衣褶跟踪。它是短镜头的半自动校正，先看试片再用于成片。横移和遮挡是两件事：跟踪负责位置，遮挡负责谁在前面。
+- `--report` 写逐帧四角、状态（含 `tracking_failed` 或 `hidden`），不覆盖已有输出和报告。旧 `track.json` 不用改，也不用装 OpenCV；只有勾选跟踪才需要可选依赖。
+
+可选 JSON（和原来的 `width`、`height`、`keyframes` 并列）：
+
+```json
+{
+  "tracking": {"method": "lk", "failure": "error"},
+  "occlusions": [{"start": 20, "end": 24, "keyframes": [
+    {"frame": 20, "polygon": [[50,30],[92,26],[100,67],[52,68]]},
+    {"frame": 24, "polygon": [[78,33],[124,28],[129,69],[82,74]]}
+  ]}],
+  "hidden_intervals": [[25, 28]]
+}
+```
+
+测试（只用合成画面，输出写入新目录）：`python qa/regress.py avatar_logo.py /tmp/logo-regression-新目录`。
 
 代码采用 [MIT](LICENSE)。演示来自脚本合成，只用原创虚构品牌和人物。
