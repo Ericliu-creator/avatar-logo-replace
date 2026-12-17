@@ -133,6 +133,19 @@ class Suite:
         require(gm<5 and bm>22 and gm<bm*0.22,
                 f"foreground must stay in front: masked {gm:.3f}, unmasked {bm:.3f}")
 
+        # Limit cumulative drift even with successful feature matches.
+        limited = jsonread(self.d/"tracked.json")
+        limited["tracking"].update({"max_anchor_gap": 6, "failure": "hide"})
+        dump(self.d/"bounded.json", limited)
+        _, bounded = self.render("cloth", "bounded", "result_bounded")
+        anchors = [k["frame"] for k in limited["keyframes"]]
+        for row in bounded:
+            far = min(abs(row["frame"] - a) for a in anchors) > 6
+            require((row["status"] == "tracking_failed") == far,
+                    f"anchor-distance guard mismatch at {row['frame']}")
+            if far:
+                require(row["quad"] is None, "unsafe extrapolation leaked a quad")
+
         # Whole-hand case: deleting the badge interval is a safer visible result
         # than trying to infer a pose from a completely hidden garment.
         hidden,hr=self.render("whole_hand","hidden","result_hidden")

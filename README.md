@@ -1,6 +1,6 @@
 # 数字人服装 Logo 精准替换
 
-Offline tool to replace garbled clothing logos in AI avatar videos with original artwork. **v0.2.0**
+Offline tool to replace garbled clothing logos in AI avatar videos with original artwork. **v0.2.1**
 
 AI 能生成人和衣服，却常把胸前的 Logo 画成乱码。本工具只在标注的服装区域覆盖旧标，按关键帧把标准 PNG 透视贴回去；不重绘人物、不重新配音、全程本地处理。
 
@@ -68,3 +68,19 @@ python avatar_logo.py render input.mp4 official-logo.png track.json output.mp4 -
 测试（只用合成画面，输出写入新目录）：`python qa/regress.py avatar_logo.py /tmp/logo-regression-新目录`。
 
 代码采用 [MIT](LICENSE)。演示来自脚本合成，只用原创虚构品牌和人物。
+
+
+## 云梦实拍式数字人对比 / Yunmeng avatar comparison
+
+[![左：生成的乱码徽章；右：标准 Logo 替换](demo/yunmeng-before-after.jpg)](demo/yunmeng-before-after.mp4)
+
+[播放 2.5 秒无声对比 / Play the 2.5-second silent comparison](demo/yunmeng-before-after.mp4)。
+同时间一比一裁切，左为原视频，右为已有的标准徽章合成。它展示替换效果，不作为 v0.2.1 跟踪精度或遮挡能力的量化证明。合成可重复回归见 [QA](qa/README.md) 和 [锚点距离断言](qa/regress.py)。
+
+## 限制离锚点的跟踪距离 / Limit the distance from anchors
+
+可选设置，例如在已有跟踪对象中增加
+`"tracking": {"method": "lk", "max_anchor_gap": 12, "failure": "hide"}`。
+12 帧在 30 fps 下为 0.4 秒。手工关键帧仍按标注贴合；每个非锚点仅接受**确实跟踪到该帧**的路径，且至少有一条路径离起点锚帧不超过上限。超限进入原有失败策略：默认 `error` 停止且不写成片，`hide` 不在该帧覆盖徽章，在报告中记 `tracking_failed`。省略上限保持旧行为。这不是对新素材稳定性的保证；遇到转身、遮挡或切镜仍需在边界补人工锚点或做遮挡标注。
+
+Set `tracking.max_anchor_gap` to limit the frame distance from an anchor with a successful tracking path. Manual anchors are exact; out-of-range frames follow the existing error/hide policy and are never painted in hide mode. This is an opt-in drift guard, not a guarantee on unseen footage.

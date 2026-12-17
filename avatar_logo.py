@@ -21,7 +21,7 @@ if __name__ == "__main__":
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 VIDEO_TYPES = (".mp4", ".mov")
 IMAGE_TYPES = (".jpg", ".jpeg", ".png")
 FF = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "2", "-threads", "2"]
@@ -131,7 +131,7 @@ def read_tracking(obj):
     if obj is None:
         return None
     check(isinstance(obj, dict) and obj.get("method") == "lk", 'tracking.method must be "lk"')
-    known = {"method", "region_padding", "min_inliers", "fb_max_error", "failure"}
+    known = {"method", "region_padding", "min_inliers", "fb_max_error", "failure", "max_anchor_gap"}
     check(set(obj).issubset(known), f"Unknown tracking setting(s): {', '.join(sorted(set(obj)-known))}")
     o = {"region_padding":0.45, "min_inliers":6, "fb_max_error":1.5, "failure":"error", **obj}
     for k, lo, hi in [("region_padding", 0.05, 1.5), ("fb_max_error", .25, 4.0)]:
@@ -141,6 +141,9 @@ def read_tracking(obj):
     check(type(o["min_inliers"]) is int and 4 <= o["min_inliers"] <= 48,
           "tracking.min_inliers must be an integer between 4 and 48")
     check(o["failure"] in ("error","hide"), 'tracking.failure must be "error" or "hide"')
+    gap = o.get("max_anchor_gap")
+    check(gap is None or (type(gap) is int and gap >= 1),
+          "tracking.max_anchor_gap must be a positive integer or null")
     return o
 
 
@@ -273,6 +276,9 @@ def motion_plan(src, track, count, temp_dir):
             return record(n, "anchor", exact[n])
         entries = [(v,d) for v,d in entries if v is not None]
         if not entries:
+            return record(n, "tracking_failed")
+        gap = track.tracking.get("max_anchor_gap")
+        if gap is not None and min(distance for _, distance in entries) > gap:
             return record(n, "tracking_failed")
         if len(entries) == 1:
             q = entries[0][0]

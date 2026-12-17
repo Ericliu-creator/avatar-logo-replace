@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.2.1
+
+- Optional anchor-distance guard for tracking, with error/hide fallback and a motion regression.
+- Authorized, muted Yunmeng before/after crop documents the compositing result.
+
+
 ## v0.2.0
 - 新增可选的衣料跟踪：移动时可在关键帧之间自动跟随，手动四角优先。
 - 支持前景遮挡多边形与整段不贴，避免 Logo 盖到手或平板上。
