@@ -21,7 +21,7 @@ if __name__ == "__main__":
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 VIDEO_TYPES = (".mp4", ".mov")
 IMAGE_TYPES = (".jpg", ".jpeg", ".png")
 FF = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "2", "-threads", "2"]
@@ -369,6 +369,23 @@ class Track:
         return q
 
 
+def minification_size(source_size, inverse, positions):
+    """Prefilter only source axes that shrink throughout the projected quad."""
+    a, b, c, d, e, f, g, h = inverse
+    x, y = positions.T
+    denom = g*x + h*y + 1
+    # Leave unusual mappings alone rather than evaluating near a pole.
+    if np.min(denom) <= 1e-8:
+        return source_size
+    u, v = (a*x+b*y+c)/denom, (d*x+e*y+f)/denom
+    sx = np.min(np.hypot(a-g*u, b-h*u)/denom)
+    sy = np.min(np.hypot(d-g*v, e-h*v)/denom)
+    # Retain some headroom for the perspective pass. Use the least compressed
+    # part of each axis so a receding edge does not blur the near side.
+    return tuple(n if step <= 1.35 else max(1, math.ceil(n*1.35/step))
+                 for n, step in zip(source_size, (sx, sy)))
+
+
 def project(frame, mark, quad, foreground=()):
     """Mutate only the target crop. Coordinates describe pixel edges, not centres."""
     lo = np.floor(quad.min(axis=0)).astype(int)
@@ -377,11 +394,21 @@ def project(frame, mark, quad, foreground=()):
     size = tuple(map(int, hi - lo))
     ss = 2 if max(size) <= 512 else 1
     w, h = mark.size
+    mapped = (quad-lo)*ss
     A, b = [], []
-    for (x, y), (u, v) in zip((quad-lo)*ss, [(0, 0), (w, 0), (w, h), (0, h)]):
+    for (x, y), (u, v) in zip(mapped, [(0, 0), (w, 0), (w, h), (0, h)]):
         A.extend([[x, y, 1, 0, 0, 0, -u*x, -u*y], [0, 0, 0, x, y, 1, -v*x, -v*y]])
         b.extend([u, v])
     inverse = np.linalg.solve(A, b)
+    # A bilinear perspective pass only samples a small source neighborhood;
+    # even 2x output supersampling cannot undo aliasing after severe shrinkage.
+    # Filter the premultiplied master before that pass, not the finished frame.
+    samples = np.vstack((mapped, mapped.mean(axis=0)))
+    filtered_size = minification_size((w, h), inverse, samples)
+    if filtered_size != (w, h):
+        mark = mark.resize(filtered_size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+        inverse[:3] *= filtered_size[0] / w
+        inverse[3:6] *= filtered_size[1] / h
     decal = mark.transform(
         tuple(d*ss for d in size), Image.Transform.PERSPECTIVE, inverse,
         resample=Image.Resampling.BILINEAR)
