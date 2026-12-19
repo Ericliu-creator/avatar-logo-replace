@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.2.2
+
+- 修复高分辨率 Logo 在缩小并做透视贴合时出现的条纹和摩尔纹：先按照实际缩小程度做抗锯齿预滤波，再贴合到画面。透明边缘不会混入不可见颜色；四角坐标、自动跟踪、遮挡规则和音轨复制不变。
+- Reduce moiré and striping when a detailed master logo is projected onto a much smaller patch. Prefilter premultiplied pixels before the perspective transform; preserve the existing corner coordinates, tracking, occlusion, and audio-copy workflow.
+- Add CLI regression tests for opaque fine detail and transparent edges.
+
 ## v0.2.1
 
 - Optional anchor-distance guard for tracking, with error/hide fallback and a motion regression.

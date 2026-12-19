@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,40 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(img.getpixel((32, 21)), (255, 32, 64, 255))
             self.assertEqual(img.getpixel((23, 9)), (16, 32, 48, 255))
             self.assertEqual(img.getpixel((51, 35)), (16, 32, 48, 255))
+
+    def test_minified_fine_detail_does_not_form_stripes(self):
+        # Two 2px bands are far too fine for the projected resolution. The
+        # interior should settle at the average, not pick up a periodic beat.
+        mark = Image.new("RGBA", (768, 384), (31, 19, 41, 255))
+        for x in range(0, mark.width, 4):
+            mark.paste((255, 19, 41, 255), (x, 0, x+2, mark.height))
+        mark.save(self.logo)
+        self.data.pop("patch")
+        self.data["keyframes"][0]["quad"] = [
+            [22.21, 15.30], [80.91, 17.48], [79.50, 43.21], [22.83, 48.80]
+        ]
+        self.render()
+        with Image.open(self.out) as img:
+            self.assertLessEqual(np.abs(np.asarray(img)[30:39, 48:66, 0].astype(int) - 143).max(), 4)
+            self.assertEqual(img.getpixel((5, 5)), (16, 32, 48, 255))
+
+    def test_minified_transparent_detail_has_no_hidden_color_halo(self):
+        # The red RGB under zero alpha must not leak while prefiltering.
+        mark = Image.new("RGBA", (512, 256), (255, 0, 0, 0))
+        for x in range(0, mark.width, 4):
+            mark.paste((8, 232, 48, 255), (x, 0, x+2, mark.height))
+        mark.save(self.logo)
+        self.data.pop("patch")
+        self.data["keyframes"][0]["quad"] = [
+            [15.30, 12.10], [73.12, 14.00], [72.81, 40.55], [13.45, 44.77]
+        ]
+        self.render()
+        with Image.open(self.out) as img:
+            for r, g, b, a in np.asarray(img)[21:34, 34:54].astype(int).reshape(-1, 4):
+                self.assertLessEqual(abs(r-12), 3)
+                self.assertLessEqual(abs(g-132), 4)
+                self.assertLessEqual(abs(b-48), 2)
+                self.assertEqual(a, 255)
 
     def test_reject_wrong_size(self):
         self.data.update(width=95)

@@ -77,6 +77,12 @@ python avatar_logo.py render input.mp4 official-logo.png track.json output.mp4 -
 [播放 2.5 秒无声对比 / Play the 2.5-second silent comparison](demo/yunmeng-before-after.mp4)。
 同时间一比一裁切，左为原视频，右为已有的标准徽章合成。它展示替换效果，不作为 v0.2.1 跟踪精度或遮挡能力的量化证明。合成可重复回归见 [QA](qa/README.md) 和 [锚点距离断言](qa/regress.py)。
 
+## 小 Logo 的缩放条纹 / Striping on small logos
+
+v0.2.2 默认抑制高分辨率 Logo 缩小贴合时的采样条纹和摩尔纹，不需要改四角或选项。它只对确实在缩小的图稿方向做预滤波，不模糊底片，也不能恢复目标尺寸容纳不下的细字，或消除源视频已编码进去的条纹。
+
+v0.2.2 automatically reduces resampling artifacts when detailed logo art is scaled down. No track changes or new flags are needed. It does not blur the underlying image, recover detail below the output resolution, or remove patterns already baked into the source video.
+
 ## 限制离锚点的跟踪距离 / Limit the distance from anchors
 
 可选设置，例如在已有跟踪对象中增加
