@@ -116,3 +116,25 @@ python avatar_logo.py plan input.mp4 logo.png track.json track-plan.json
 The plan contains status counts and per-frame quads; it creates no video. Frames rejected by tracking are distinct from explicitly hidden ones. Cloth tracking uses a native-resolution crop and matches the same reference features between anchors, checks them in both directions, and rejects inconsistent geometry. It does not propagate through a hidden span; add an anchor after the fabric is visible again. Keep existing `lk` / manual mode for legacy tracks. Use `failure: "error"` for production rather than letting missing badges blink.
 
 **Experimental, not a white-fabric fix:** a smooth affine synthetic turn passes, but on a private low-texture jacket with a harder turn this approach still rejects substantial portions and is not suitable for production. Side folds, single visible edges and near-profile views may not have enough independent material detail. More generic badge anchors or a looser threshold do not certify alignment. Verify between-anchor motion at playback speed. VFR is still unsupported; never overwrite the original with a proxy.
+
+### One-landmark diagnostics (experimental)
+
+When the cloth is otherwise featureless but contains one visible buttonhole or seam junction, first test that point instead of asking a multi-point tracker to infer an entire fabric plane. Supply the same landmark at a few visible frames:
+
+```json
+{
+  "width": 1920, "height": 1080,
+  "anchors": [
+    {"frame": 0, "xy": [1020, 497], "patch_radius": [9, 6]},
+    {"frame": 24, "xy": [1008, 510], "patch_radius": [9, 6]}
+  ],
+  "search_radius": [38, 47],
+  "hidden_intervals": []
+}
+```
+
+```sh
+python landmark_ncc.py input.mp4 landmark-spec.json landmark-plan.json
+```
+
+This uses a native-resolution crop, local contrast normalization and multiple anchor templates; ambiguous peaks, insufficient evidence, and out-of-range frames remain unpainted in the resulting point plan. Add anchors after a hidden interval, and put separate camera shots into separate jobs. Set aside independent manual points to assess a candidate. A reliable point only determines **translation**; use an independently verified seam axis/cloth boundary for badge orientation, scale and clearance. This command neither renders a badge nor certifies a production shot.
