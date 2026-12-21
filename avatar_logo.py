@@ -19,6 +19,7 @@ if __name__ == "__main__":
     os.environ["MKL_NUM_THREADS"] = "1"
 
 import numpy as np
+from cloth_track import ClothWalk
 from PIL import Image, ImageDraw, ImageOps
 
 VERSION = "0.2.2"
@@ -130,7 +131,7 @@ class Occlusion:
 def read_tracking(obj):
     if obj is None:
         return None
-    check(isinstance(obj, dict) and obj.get("method") == "lk", 'tracking.method must be "lk"')
+    check(isinstance(obj, dict) and obj.get("method") in ("lk", "cloth_lk"), 'tracking.method must be "lk" or "cloth_lk"')
     known = {"method", "region_padding", "min_inliers", "fb_max_error", "failure", "max_anchor_gap"}
     check(set(obj).issubset(known), f"Unknown tracking setting(s): {', '.join(sorted(set(obj)-known))}")
     o = {"region_padding":0.45, "min_inliers":6, "fb_max_error":1.5, "failure":"error", **obj}
@@ -232,7 +233,7 @@ def track_step(cv, before, after, q, opt, masks_before, masks_after):
     return out
 
 
-def motion_plan(src, track, count, temp_dir):
+def motion_plan(src, track, count, temp_dir, *, preflight=False):
     """Bidirectional short-shot tracking; user keyframes always reset the estimate."""
     try:
         import cv2 as cv
@@ -241,14 +242,27 @@ def motion_plan(src, track, count, temp_dir):
     cv.setNumThreads(2)
     cv.setRNGSeed(1031)
     w,h = track.size
-    # Track 960px max proxy; never re-encode using this proxy.
-    ratio = min(1.,960/max(w,h))
-    psize = max(1,round(w*ratio)), max(1,round(h*ratio))
-    scale = np.array(psize)/[w,h]
+    is_cloth = track.tracking["method"] == "cloth_lk"
+    origin = np.zeros(2, dtype=int)
+    if is_cloth:
+        cloth = np.concatenate(list(track.cloth_quads.values()))
+        pad = max(40, round(.65 * max(np.linalg.norm(np.ptp(q, axis=0))
+                                       for q in track.cloth_quads.values())))
+        origin = np.maximum(0, np.floor((cloth.min(0)-pad)/2)*2).astype(int)
+        end = np.minimum((w,h), np.ceil((cloth.max(0)+pad)/2)*2).astype(int)
+        psize = tuple(int(v) for v in end-origin)
+        scale = np.ones(2)
+        filter_ = f"crop={psize[0]}:{psize[1]}:{origin[0]}:{origin[1]}:exact=1,format=gray"
+    else:
+        # Track 960px max proxy; never re-encode using this proxy.
+        ratio = min(1.,960/max(w,h))
+        psize = max(1,round(w*ratio)), max(1,round(h*ratio))
+        scale = np.array(psize)/[w,h]
+        filter_ = f"scale={psize[0]}:{psize[1]}:flags=area,format=gray"
     check(psize[0] >= 32 and psize[1] >= 32, "Tracking requires minimum 32px dimensions")
     proxy = temp_dir/"grayscale.bin"
     run(FF + MOV + [str(src),"-map","0:v:0","-vsync","0","-vf",
-                    f"scale={psize[0]}:{psize[1]}:flags=area,format=gray",
+                    filter_,
                     "-threads","2","-f","rawvideo","-n",str(proxy)])
     check(proxy.stat().st_size == count*psize[0]*psize[1], "Tracking proxy frame count mismatch")
     frames = np.memmap(proxy,mode="r",dtype=np.uint8,shape=(count,psize[1],psize[0]))
@@ -256,13 +270,22 @@ def motion_plan(src, track, count, temp_dir):
     plan = [None]*count
 
     def walk(start, stop, sign):
-        q = exact[start]*scale
+        q = exact[start]*scale-origin
         result = {}
+        if is_cloth and track.hidden(start):
+            return result
         prior = start
-        old_masks = [poly*scale for poly in track.foreground(start)]
+        old_masks = [poly*scale-origin for poly in track.foreground(start)]
+        walk_cloth = (ClothWalk(cv, frames[start], track.cloth_quads[start]-origin, q,
+                                old_masks, track.tracking) if is_cloth else None)
         for n in range(start+sign,stop,sign):
-            masks = [poly*scale for poly in track.foreground(n)]
-            q = track_step(cv,frames[prior],frames[n],q,track.tracking,old_masks,masks)
+            if is_cloth and (track.hidden(n) or
+                    (track.tracking.get("max_anchor_gap") is not None
+                     and abs(n-start) > track.tracking["max_anchor_gap"])):
+                break
+            masks = [poly*scale-origin for poly in track.foreground(n)]
+            q = (walk_cloth.step(frames[n], masks) if is_cloth else
+                 track_step(cv,frames[prior],frames[n],q,track.tracking,old_masks,masks))
             if q is None:
                 break  # Never propagate through a lost frame; other anchor can reacquire.
             result[n] = q
@@ -285,10 +308,11 @@ def motion_plan(src, track, count, temp_dir):
         else:
             (a,d1),(b,d2) = entries
             diagonal = np.linalg.norm(np.ptp((a+b)/2,axis=0))
-            if np.max(np.linalg.norm(a-b,axis=1)) > max(3.5, .21*diagonal):
+            agreement = max(3., .10*diagonal) if is_cloth else max(3.5, .21*diagonal)
+            if np.max(np.linalg.norm(a-b,axis=1)) > agreement:
                 return record(n, "tracking_failed")
             q = (a*d2+b*d1)/(d1+d2)
-        q = q/scale
+        q = (q+origin)/scale
         try:
             validate_quad(q,track.size)
         except ValueError:
@@ -314,9 +338,10 @@ def motion_plan(src, track, count, temp_dir):
         summary = ("Tracking failed on frame(s) "
                    + compressed_ranges(fails)
                    + ". Add keyframes around movement/cuts or set explicit hidden_intervals.")
-        if track.tracking["failure"] == "error":
+        if track.tracking["failure"] == "error" and not preflight:
             raise ValueError(summary)
-        print(summary + " No overlay rendered on those frames.",file=sys.stderr)
+        suffix = " Preflight only; no video rendered." if preflight else " No overlay rendered on those frames."
+        print(summary + suffix,file=sys.stderr)
     return plan
 
 
@@ -342,6 +367,18 @@ class Track:
             self.quads.append(q)
         self.mark = artwork(logo, data.get("patch"), file.parent).convert("RGBa")
         self.tracking = read_tracking(data.get("tracking"))
+        self.cloth_quads = {}
+        if self.tracking and self.tracking["method"] == "cloth_lk":
+            for key, badge in zip(keys, self.quads):
+                cloth = np.asarray(key.get("cloth_quad"), dtype=float)
+                validate_quad(cloth, size)
+                # Four vertices must lie inside the convex cloth polygon.
+                for a, b in zip(cloth, np.roll(cloth, -1, axis=0)):
+                    dx,dy = b-a
+                    x,y = (badge-a).T
+                    check((dx*y-dy*x >= -1e-4).all(),
+                          "The badge quad must be inside cloth_quad")
+                self.cloth_quads[key["frame"]] = cloth
         occ, hidden = data.get("occlusions",[]), data.get("hidden_intervals",[])
         check(isinstance(occ,list) and isinstance(hidden,list),
               "occlusions and hidden_intervals must be lists")
@@ -541,9 +578,10 @@ def main():
     cmds = p.add_subparsers(required=True, dest="cmd")
     render = cmds.add_parser("render", help="Replace a logo on an image or CFR video")
     frame = cmds.add_parser("frame", help="Extract a zero-based reference frame to PNG")
-    for sub in (render, frame):
+    plan = cmds.add_parser("plan", help="Write a track diagnostics JSON without rendering video")
+    for sub in (render, frame, plan):
         sub.add_argument("input", type=Path)
-        if sub is render:
+        if sub in (render, plan):
             sub.add_argument("logo", type=Path)
             sub.add_argument("track", type=Path)
         else:
@@ -554,7 +592,7 @@ def main():
     src, dst = args.input.absolute(), args.output.absolute()
     kind = src.suffix.lower()
     check(src.is_file() and kind in IMAGE_TYPES + VIDEO_TYPES, "Expected a local PNG/JPEG/MP4/MOV")
-    ext = ".mp4" if args.cmd == "render" and kind in VIDEO_TYPES else ".png"
+    ext = ".json" if args.cmd == "plan" else (".mp4" if args.cmd == "render" and kind in VIDEO_TYPES else ".png")
     check(dst.suffix.lower() == ext, f"Output must end in {ext}")
     check(not os.path.lexists(dst), f"Refusing to overwrite {dst}")
     dest_report = args.report.absolute() if args.cmd == "render" and args.report else None
@@ -566,6 +604,16 @@ def main():
         out = Path(tmp) / ("result" + ext)
         if args.cmd == "frame":
             extract(src, args.number, out)
+        elif args.cmd == "plan":
+            check(kind in VIDEO_TYPES, "Plan requires an SDR CFR video")
+            size, _, count, _ = inspect(src)
+            path = Track(args.track, args.logo, size, count)
+            frames = (motion_plan(src, path, count, Path(tmp), preflight=True) if path.tracking
+                      else [path.manual_plan(n) for n in range(count)])
+            counts = {k: sum(r["status"] == k for r in frames) for k in
+                      sorted({r["status"] for r in frames})}
+            out.write_text(json.dumps({"version":VERSION, "counts":counts, "frames":frames},
+                                      indent=2)+"\n", encoding="utf-8")
         elif kind in IMAGE_TYPES:
             img = read_image(src)
             path = Track(args.track, args.logo, img.size, 1)
