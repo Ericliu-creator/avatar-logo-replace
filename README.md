@@ -4,9 +4,9 @@
 
 Replace garbled logos on clothing in AI avatar videos with original PNG artwork. This offline Python/FFmpeg tool uses manually marked four-corner keyframes and optional OpenCV motion tracking for perspective-aware placement.
 
-[![左：AI 生成的乱码徽章；右：换回标准 Logo。点击播放 2.5 秒对比。](demo/yunmeng-before-after.jpg)](demo/yunmeng-before-after.mp4)
+[![左：AI 生成的乱码徽章；右：换回标准 Logo。点击播放 2.5 秒对比。](demo/avatar-before-after.jpg)](demo/avatar-before-after.mp4)
 
-左：原视频的乱码徽章。右：标准 Logo 替换。 [播放 2.5 秒无声对比 / Watch the 2.5-second comparison](demo/yunmeng-before-after.mp4)
+左：原视频的乱码徽章。右：标准 Logo 替换。 [播放 2.5 秒无声对比 / Watch the 2.5-second comparison](demo/avatar-before-after.mp4)
 
 [快速试跑](#试跑) · [下载最新版 / Latest release](https://github.com/Ericliu-creator/avatar-logo-replace/releases/latest) · [版本路线](ROADMAP.md) · [如何贡献](CONTRIBUTING.md)
 
@@ -113,9 +113,9 @@ python avatar_logo.py render input.mp4 official-logo.png track.json output.mp4 -
 代码采用 [MIT](LICENSE)。试跑样片由脚本合成，使用虚构品牌和人物。
 
 
-## 云梦实拍式数字人对比 / Yunmeng avatar comparison
+## 实拍式数字人对比 / Avatar comparison
 
-[播放 2.5 秒无声对比 / Play the 2.5-second silent comparison](demo/yunmeng-before-after.mp4)。
+[播放 2.5 秒无声对比 / Play the 2.5-second silent comparison](demo/avatar-before-after.mp4)。
 同时间一比一裁切，左为原视频，右为已有的标准徽章合成。它展示替换效果，不作为 v0.2.1 跟踪精度或遮挡能力的量化证明。合成可重复回归见 [QA](qa/README.md) 和 [锚点距离断言](qa/regress.py)。
 
 ## 小 Logo 的缩放条纹 / Striping on small logos

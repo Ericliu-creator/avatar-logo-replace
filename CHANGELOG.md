@@ -15,7 +15,7 @@
 ## v0.2.1
 
 - Optional anchor-distance guard for tracking, with error/hide fallback and a motion regression.
-- Authorized, muted Yunmeng before/after crop documents the compositing result.
+- Authorized, muted avatar before/after crop documents the compositing result.
 
 
 ## v0.2.0
