@@ -1,16 +1,18 @@
-# 数字人服装 Logo 精准替换
+# AI 视频 Logo 修复｜Logo Replacement for AI Avatar Videos
 
-Offline tool to replace garbled clothing logos in AI avatar videos with original artwork. **v0.2.1**
+把 AI 数字人视频里画错的服装 Logo 换成标准透明 PNG。不重绘人物，保留受支持的原始音轨，全程本地处理。
 
-AI 能生成人和衣服，却常把胸前的 Logo 画成乱码。本工具只在标注的服装区域覆盖旧标，按关键帧把标准 PNG 透视贴回去；不重绘人物、不重新配音、全程本地处理。
+Replace garbled logos on clothing in AI avatar videos with original PNG artwork. This offline Python/FFmpeg tool uses manually marked four-corner keyframes and optional OpenCV motion tracking for perspective-aware placement.
 
-![使用虚构品牌的替换对比](demo/preview/before-after.png)
+[![左：AI 生成的乱码徽章；右：换回标准 Logo。点击播放 2.5 秒对比。](demo/yunmeng-before-after.jpg)](demo/yunmeng-before-after.mp4)
 
-[6 秒前后对比](demo/preview/before-after.mp4) · [版本路线](ROADMAP.md) · [如何贡献](CONTRIBUTING.md)
+左：原视频的乱码徽章。右：标准 Logo 替换。 [播放 2.5 秒无声对比 / Watch the 2.5-second comparison](demo/yunmeng-before-after.mp4)
+
+[快速试跑](#试跑) · [下载最新版 / Latest release](https://github.com/Ericliu-creator/avatar-logo-replace/releases/latest) · [版本路线](ROADMAP.md) · [如何贡献](CONTRIBUTING.md)
 
 ## 试跑
 
-需要 Python 3.10+、FFmpeg/ffprobe（包含 libx264）。
+需要 Python 3.10+、FFmpeg/ffprobe（包含 libx264）。下方命令生成并处理一段虚构品牌样片，无需上传素材。也可以先看 [6 秒合成样片对比](demo/preview/before-after.mp4)。
 
 ```sh
 python3 -m venv .venv
@@ -67,12 +69,10 @@ python avatar_logo.py render input.mp4 official-logo.png track.json output.mp4 -
 
 测试（只用合成画面，输出写入新目录）：`python qa/regress.py avatar_logo.py /tmp/logo-regression-新目录`。
 
-代码采用 [MIT](LICENSE)。演示来自脚本合成，只用原创虚构品牌和人物。
+代码采用 [MIT](LICENSE)。试跑样片由脚本合成，使用虚构品牌和人物。
 
 
 ## 云梦实拍式数字人对比 / Yunmeng avatar comparison
-
-[![左：生成的乱码徽章；右：标准 Logo 替换](demo/yunmeng-before-after.jpg)](demo/yunmeng-before-after.mp4)
 
 [播放 2.5 秒无声对比 / Play the 2.5-second silent comparison](demo/yunmeng-before-after.mp4)。
 同时间一比一裁切，左为原视频，右为已有的标准徽章合成。它展示替换效果，不作为 v0.2.1 跟踪精度或遮挡能力的量化证明。合成可重复回归见 [QA](qa/README.md) 和 [锚点距离断言](qa/regress.py)。
