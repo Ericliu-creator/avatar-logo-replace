@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>刚性徽章：本地锚点标注</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}body{max-width:1050px;margin:2rem auto;padding:0 1rem}
+h1{font-size:1.6rem}section,fieldset{margin:1.2rem 0}fieldset{border:1px solid #8888;border-radius:.35rem}
+label{display:inline-flex;align-items:center;gap:.4rem;margin:.25rem .55rem .25rem 0}input,button,select{font:inherit}
+button{cursor:pointer}input[type=number]{width:6rem}canvas{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;touch-action:none;border:1px solid #8887}
+[data-status]{min-height:1.5rem}li{margin:.3rem 0}li button{margin-left:1rem}
+</style>
+<h1>刚性徽章：锚点标注</h1>
+<p>仅适用于视频里已有清楚、颜色可辨的实体徽章。先用 <code>avatar_logo.py frame</code> 导出原尺寸参考帧。上传只在本页读图，不联网。整个转身中正面、窄侧边、不可见要分别标，程序不会自动猜材质或遮挡。</p>
+<fieldset><legend>参考帧与搜索范围</legend>
+<label>参考帧 <input id="file" type="file" accept="image/png,image/jpeg"></label>
+<label>原片帧号 <input id="frame" type="number" min="0" step="1" value="0"></label>
+<label>可见状态 <select id="state"><option value="front">正面</option><option value="edge">窄边，仅底色</option><option value="hidden">不可见，原样保留</option></select></label>
+<button id="sample" type="button" aria-pressed="false">从图上取本锚点颜色</button>
+<label>本锚点颜色覆盖 <input id="override" type="text" placeholder="#603744" maxlength="7"></label>
+<p>在徽章周围框一小块，留出移动余量，但不要框进另一个同色物。状态为不可见时不用画框。</p>
+<canvas id="preview" width="960" height="160" aria-label="参考帧和搜索范围"></canvas>
+<div id="current" data-status role="status">仍未载入参考帧。</div>
+<button id="save" type="button">保存此锚点</button>
+</fieldset>
+<fieldset><legend>导出引导文件</legend>
+<label>原徽章代表底色 <input id="base" type="color" value="#603744"></label>
+<label>颜色容差 <input id="tol" type="number" value="26" min="5" max="55" step="1"></label>
+<label>最大离锚帧数 <input id="gap" type="number" value="24" min="1" max="120" step="1"></label>
+<ol id="list"></ol>
+<button id="download" type="button">下载 JSON</button>
+<div id="msg" data-status role="status"></div>
+</fieldset>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const canvas=$("preview"),ctx=canvas.getContext("2d",{willReadFrequently:true});
+const anchors=new Map();
+let bitmap=null, pictureSize=null, rect=null, start=null, sample=false;
+function paint(){
+  if(!bitmap)return;
+  ctx.drawImage(bitmap,0,0);
+  if(rect){ctx.strokeStyle="#36f6aa";ctx.lineWidth=Math.max(1,canvas.width/550);ctx.strokeRect(...rect);}
+}
+function box(a,b){
+  const x=Math.min(a[0],b[0]),y=Math.min(a[1],b[1]);
+  return [x,y,Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1])];
+}
+function point(e){
+  const b=canvas.getBoundingClientRect();
+  return [Math.max(0,Math.min(canvas.width,Math.round((e.clientX-b.left)*canvas.width/b.width))),
+          Math.max(0,Math.min(canvas.height,Math.round((e.clientY-b.top)*canvas.height/b.height)))];
+}
+function status(m){$("msg").textContent=m;}
+$("file").onchange=async function(){
+  const f=this.files[0];if(!f)return;
+  try{
+    const pic=await createImageBitmap(f);
+    const sz=[pic.width,pic.height];
+    if(pictureSize && sz.some((n,i)=>n!==pictureSize[i])){
+      pic.close();status("尺寸与第一张参考帧不一致。请选择同一视频的原尺寸截图。");return;
+    }
+    if(bitmap)bitmap.close();bitmap=pic;pictureSize=sz;
+    canvas.width=sz[0];canvas.height=sz[1];canvas.style.maxHeight="none";
+    rect=null;$("override").value="";paint();
+    $("current").textContent=sz.join(" × ")+"，请画搜索范围。";status("");
+  }catch{status("无法读取该图片。");}
+};
+$("sample").onclick=()=>{sample=!sample;$("sample").setAttribute("aria-pressed",String(sample));};
+canvas.onpointerdown=e=>{
+  if(!bitmap)return;
+  let p=point(e);
+  if(sample){
+    paint();
+    if(rect){ctx.drawImage(bitmap,0,0);}
+    const pix=ctx.getImageData(Math.min(p[0],canvas.width-1),Math.min(p[1],canvas.height-1),1,1).data;
+    $("override").value="#"+Array.from(pix).slice(0,3).map(n=>n.toString(16).padStart(2,"0")).join("");
+    if(!anchors.size)$("base").value=$("override").value;
+    sample=false;$("sample").setAttribute("aria-pressed","false");paint();return;
+  }
+  start=p;canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove=e=>{if(start){rect=box(start,point(e));paint();}};
+canvas.onpointerup=e=>{
+  if(!start)return;
+  rect=box(start,point(e));start=null;paint();
+  $("current").textContent="搜索范围 [x, y, 宽, 高] = ["+rect.join(", ")+"]";
+};
+canvas.onpointercancel=()=>{start=null;};
+function list(){
+  const a=$("list");a.replaceChildren();
+  Array.from(anchors.values()).sort((x,y)=>x.frame-y.frame).forEach(row=>{
+    const li=document.createElement("li");
+    li.textContent=`帧 ${row.frame} · ${row.state}${row.roi?" · ["+row.roi.join(", ")+"]":""}`;
+    const b=document.createElement("button");
+    b.textContent="移除";b.onclick=()=>{anchors.delete(row.frame);list();};
+    li.append(b);a.append(li);
+  });
+}
+$("save").onclick=()=>{
+  const n=Number($("frame").value),state=$("state").value,color=$("override").value.trim();
+  if(!Number.isInteger(n)||n<0||!$("frame").value.length)return status("请填写从 0 开始的整数帧号。");
+  const item={frame:n,state};
+  if(state!=="hidden"){
+    if(!rect||rect[2]<5||rect[3]<5) return status("请框一块至少 5 × 5 的搜索区域。");
+    if(color&&!/^#[0-9a-f]{6}$/i.test(color))return status("颜色必须为 #RRGGBB。");
+    item.roi=rect.slice(); if(color)item.source_color=color;
+  }
+  anchors.set(n,item);list();status("已保存。重复帧号会更新这一项。");
+};
+$("download").onclick=()=>{
+  if(!pictureSize||!Array.from(anchors.values()).some(a=>a.state==="front"))return status("至少需要一张原尺寸参考帧和一个正面锚点。");
+  if(!$("tol").checkValidity()||!$("gap").checkValidity())return status("请检查颜色容差和最大离锚帧数。");
+  const [width,height]=pictureSize;
+  const payload={width,height,rigid_badge:{source_color:$("base").value,color_tolerance:Number($("tol").value),
+       max_anchor_gap:Number($("gap").value),
+       anchors:Array.from(anchors.values()).sort((x,y)=>x.frame-y.frame)}};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)+"\n"],{type:"application/json"}));
+  const a=document.createElement("a");a.href=url;a.download="badge-track.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  status("已生成 badge-track.json。");
+};
+</script>
+</html>

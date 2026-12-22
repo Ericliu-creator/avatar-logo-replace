@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.2.3
+
+- 新增可选的动态硬徽章替换：手动引导搜索范围和可见状态，使用原徽章轮廓做透视合成；侧边只替换底色，隐藏或不明确的帧保留原画面。附本地标注工具。
+- 新模式验证原始 CFR/VFR 画面时间戳和原声音频包；新增可复跑的合成运动、侧边、遮挡和同色干扰测试。旧手动和衣料追踪模式保留。
+- Add opt-in guided contour tracking for an existing rigid badge, explicit edge/hidden states, ambiguity-aware fallback, and verified source video timing and audio preservation. The mode includes a local anchor annotator and synthetic tests.
+
 ## v0.2.2
 
 - 修复高分辨率 Logo 在缩小并做透视贴合时出现的条纹和摩尔纹：先按照实际缩小程度做抗锯齿预滤波，再贴合到画面。透明边缘不会混入不可见颜色；四角坐标、自动跟踪、遮挡规则和音轨复制不变。

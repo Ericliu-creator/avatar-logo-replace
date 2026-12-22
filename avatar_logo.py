@@ -21,7 +21,7 @@ if __name__ == "__main__":
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 VIDEO_TYPES = (".mp4", ".mov")
 IMAGE_TYPES = (".jpg", ".jpeg", ".png")
 FF = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "2", "-threads", "2"]
@@ -321,13 +321,22 @@ def motion_plan(src, track, count, temp_dir):
 
 
 class Track:
-    def __init__(self, file, logo, size, count):
-        data = json.loads(file.read_text(encoding="utf-8-sig"))
+    def __init__(self, file, logo, size, count, data=None):
+        if data is None:
+            data = json.loads(file.read_text(encoding="utf-8-sig"))
         check(isinstance(data, dict), "Expected a JSON object")
         check((data.get("width"), data.get("height")) == size,
               f"Track must match display size {size[0]}x{size[1]}")
-        keys = data.get("keyframes")
-        check(isinstance(keys, list) and keys, "Expected nonempty keyframes list")
+        rigid = data.get("rigid_badge")
+        self.rigid = None
+        if rigid is not None:
+            from rigid_badge import BadgeTrack
+            check(data.get("tracking") is None and data.get("patch") is None and not data.get("keyframes"),
+                  "rigid_badge is separate from legacy keyframes, tracking and patch")
+            self.rigid = BadgeTrack(rigid, size, count, read_png(logo, logo=True).convert("RGBa"))
+        keys = data.get("keyframes", [])
+        check(isinstance(keys, list) and (keys or self.rigid is not None),
+              "Expected nonempty keyframes list or rigid_badge anchors")
         self.ids, self.quads, self.size = [], [], size
         for key in keys:
             check(isinstance(key, dict), "Each keyframe needs frame and quad")
@@ -442,7 +451,7 @@ def probe(file, *opts):
     return json.loads(run(["ffprobe", "-v", "error", *opts, "-of", "json", *MOV, str(file)]))
 
 
-def inspect(file):
+def inspect(file, *, exact_timeline=False):
     info = probe(file, "-show_streams", "-show_format")
     vids = [s for s in info["streams"] if s["codec_type"] == "video"]
     check(len(vids) == 1 and not vids[0].get("disposition", {}).get("attached_pic"),
@@ -462,11 +471,47 @@ def inspect(file):
     tb = Fraction(v["time_base"])
     first = int(pts[0]["best_effort_timestamp"])
     tol = min(0.2 / float(fps), max(float(tb)*1.1, 0.0001))
+    offset = float(info["format"].get("start_time", 0)) - float(first*tb)
+    if exact_timeline:
+        ts = [int(f["best_effort_timestamp"]) for f in pts]
+        end = v.get("duration_ts", 0)
+        check(first == 0 and tb.numerator == 1 and tb.denominator <= 1000000,
+              "Rigid badge mode requires video to start at PTS 0 in an integer MP4 time scale")
+        check(type(end) is int and end > ts[-1] and all(b>a for a,b in zip(ts,ts[1:])),
+              "Rigid badge mode requires strictly ordered video timestamps and known duration")
+        return size, fps, len(pts), offset, (ts, tb, end)
     for i, f in enumerate(pts):
         t = float((int(f["best_effort_timestamp"])-first)*tb)
         check(abs(t - i/float(fps)) <= tol, f"Variable frame rate at frame {i}; use a CFR master")
-    offset = float(info["format"].get("start_time", 0)) - float(first*tb)
     return size, fps, len(pts), offset
+
+
+def exact_timing_flags(timeline):
+    """Encode in source frame order, restoring exact MP4 PTS and durations."""
+    pts, tb, end = timeline
+    durations = [b-a for a,b in zip(pts,pts[1:]+[end])]
+    def stepped(values, linear):
+        a = [n-linear*i for i,n in enumerate(values)]
+        return f"{a[0]}+N*{linear}" + "".join(
+            f"{b-a:+d}*gte(N,{i})" for i,(a,b) in enumerate(zip(a,a[1:]),1) if a!=b)
+    # Usually a single expression for CFR, one change event for each VFR interval.
+    video_pts = stepped(pts, durations[0])
+    video_duration = stepped(durations, 0)
+    expr = f"setts=pts='{video_pts}':dts='{video_pts}':duration='{video_duration}':time_base={tb}"
+    check(len(expr) < 48000, "Long VFR timestamp expression; split at shot boundaries and process shorter clips")
+    return ["-bf","0","-fps_mode","passthrough","-enc_time_base:v",str(tb),
+            "-bsf:v",expr,"-video_track_timescale",str(tb.denominator)]
+
+
+def exact_audio_packets(file):
+    """In rigid badge mode compare all packet checksums and audio timing."""
+    packets = probe(file, "-select_streams", "a", "-show_packets", "-show_data_hash", "sha256",
+                    "-show_entries", "packet=stream_index,data_hash,pts_time,dts_time,duration_time").get("packets", [])
+    tracks={}
+    for p in packets:
+        tracks.setdefault(p["stream_index"],[]).append(tuple(p.get(k) for k in
+                       ("data_hash","pts_time","dts_time","duration_time")))
+    return [tracks[k] for k in sorted(tracks)]
 
 
 def audio_check(file):
@@ -482,17 +527,24 @@ def audio_check(file):
 
 
 def render_video(src, logo, track, out):
-    size, fps, count, offset = inspect(src)
+    obj = json.loads(track.read_text(encoding="utf-8-sig"))
+    check(isinstance(obj,dict), "Expected a JSON object")
+    rigid = obj.get("rigid_badge") is not None
+    inspected = inspect(src,exact_timeline=rigid)
+    size, fps, count, offset = inspected[:4]
     w, h = size
-    path = Track(track,logo,size,count)
-    plan = (motion_plan(src,path,count,out.parent) if path.tracking
+    path = Track(track,logo,size,count,obj)
+    plan = ([] if rigid else motion_plan(src,path,count,out.parent) if path.tracking
             else [path.manual_plan(n) for n in range(count)])
     dec = FF + MOV + [str(src), "-map", "0:v:0", "-vsync", "0", "-threads", "2", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    resync = [] if rigid else ["-itsoffset", f"{offset:.9f}"]
     enc = FF + ["-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{w}x{h}",
-                "-framerate", str(fps), "-i", "-", "-itsoffset", f"{offset:.9f}"] + MOV + [
+                "-framerate", str(fps), "-i", "-"] + resync + MOV + [
                 str(src), "-map", "0:v:0", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264",
                 "-threads", "2", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                "-map_metadata", "-1", "-map_chapters", "-1", "-n", str(out)]
+                "-map_metadata", "-1", "-map_chapters", "-1"] + (
+                exact_timing_flags(inspected[4]) if rigid else []) + ["-n", str(out)]
+    failed=[]
     with sp.Popen(dec, stdout=sp.PIPE) as reader:
         try:
             with sp.Popen(enc, stdin=sp.PIPE) as writer:
@@ -501,9 +553,17 @@ def render_video(src, logo, track, out):
                         buf = reader.stdout.read(w*h*3)
                         check(len(buf) == w*h*3, f"Decode failed at frame {n}")
                         frame = Image.frombytes("RGB", size, buf)
-                        q = plan[n]["quad"]
-                        if q is not None:
-                            project(frame,path.mark,np.asarray(q),path.foreground(n))
+                        if rigid:
+                            r=path.rigid.apply(frame,n,path.foreground(n),project,hidden=path.hidden(n))
+                            plan.append(r)
+                            if r["status"] in ("badge_not_found","badge_ambiguous","badge_anchor_gap"):
+                                failed.append(n)
+                                check(path.rigid.failure != "error",
+                                      f"Rigid badge: {r['status']} at frame {n}. Refine ROI or visibility anchors")
+                        else:
+                            q = plan[n]["quad"]
+                            if q is not None:
+                                project(frame,path.mark,np.asarray(q),path.foreground(n))
                         writer.stdin.write(frame.tobytes())
                     check(not reader.stdout.read(1), "Decoded more frames than expected")
                     writer.stdin.close()
@@ -515,12 +575,24 @@ def render_video(src, logo, track, out):
         finally:
             if reader.poll() is None:
                 reader.kill()
-    check(inspect(out)[:3] == (size, fps, count), "Output video timing mismatch")
-    a, b = audio_check(src), audio_check(out)
-    check(len(a) == len(b) and all(x == y and abs(s + offset - t) <= .002
-                                  for (x, s), (y, t) in zip(a, b)),
-          "Input audio could not be preserved exactly with its timing; try an MP4 with AAC")
-    print(f"{count} frames @ {fps} fps; {len(a)} audio track(s) copied and checked")
+    if rigid:
+        check(any(r["status"]=="badge_front" for r in plan),
+              "No reliable front badge detected; use tighter color/ROI anchors")
+        if failed:
+            print("Rigid badge left the source unchanged on frame(s) " + compressed_ranges(failed)
+                  + ". Inspect the report and refine anchors if needed.",file=sys.stderr)
+        res = inspect(out,exact_timeline=True)
+        check((res[0],res[2],res[4]) == (size,count,inspected[4]), "Output video timestamps or duration changed")
+        a,b=exact_audio_packets(src),exact_audio_packets(out)
+        check(a==b,"Original audio packets/timing changed; try an MP4 with compatible audio")
+        print(f"{count} original frame timestamps verified; {len(a)} audio track(s) copied and checked")
+    else:
+        check(inspect(out)[:3] == (size, fps, count), "Output video timing mismatch")
+        a, b = audio_check(src), audio_check(out)
+        check(len(a) == len(b) and all(x == y and abs(s + offset - t) <= .002
+                                      for (x, s), (y, t) in zip(a, b)),
+              "Input audio could not be preserved exactly with its timing; try an MP4 with AAC")
+        print(f"{count} frames @ {fps} fps; {len(a)} audio track(s) copied and checked")
     return plan
 
 
@@ -539,7 +611,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--version", action="version", version=VERSION)
     cmds = p.add_subparsers(required=True, dest="cmd")
-    render = cmds.add_parser("render", help="Replace a logo on an image or CFR video")
+    render = cmds.add_parser("render", help="Replace a logo on an image or video (VFR in rigid badge mode)")
     frame = cmds.add_parser("frame", help="Extract a zero-based reference frame to PNG")
     for sub in (render, frame):
         sub.add_argument("input", type=Path)
@@ -569,7 +641,7 @@ def main():
         elif kind in IMAGE_TYPES:
             img = read_image(src)
             path = Track(args.track, args.logo, img.size, 1)
-            check(path.tracking is None,"Tracking only applies to video; use manual frame 0")
+            check(path.tracking is None and path.rigid is None,"Tracking only applies to video; use manual frame 0")
             frames = [path.manual_plan(0)]
             q = frames[0]["quad"]
             if q is not None:
