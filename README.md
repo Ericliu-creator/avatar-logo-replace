@@ -38,6 +38,47 @@ python -m unittest discover -s tests -v
 - 四角按图像原始像素定义，帧号从 0 开始。关键帧之间线性插值，首尾以外沿用最近标注。跨镜头请拆开处理。
 - 第三方图稿不会发送到服务。面料折叠、半透明遮挡仍需要人工核查。变帧率、HDR、旋转标记不支持。视频会重编码，合成区域外不重绘但不承诺压缩后像素完全相同；支持的原始音轨直接复制并校验。不适用时明确报错。
 
+## v0.2.3：已有硬徽章的动态替换 / Guided rigid-badge replacement
+
+**已有且颜色可分的硬徽章**可用新模式：在几个参考帧上圈住徽章附近的小范围，指定原徽章底色及「正面／侧边／不可见」。程序每帧在对应区域找真实可见轮廓，正面按透视替换，侧边只换底色，不画字；背面、超出锚帧范围、检测歧义或超出锚点距离时原样保留。原片的模糊伪标可能因此重新可见，先审片再使用。**没有原徽章的衣料**仍用原四角或衣料跟踪模式。
+
+1. 用 `python avatar_logo.py frame input.mp4 0 ref-0.png` 导出参考帧，再导出角度、光线或可见状态改变的帧。
+2. 在浏览器本地打开 [标徽章区域.html](标徽章区域.html)。在每张原尺寸截图上框住徽章附近小范围，避开其他同色物；从原牌平坦有色处取色，不取字或高光。翻面前后和整段首尾都标。工具不会往网页上传图片。
+3. 导出 `badge-track.json` 后运行：
+
+```sh
+python avatar_logo.py render input.mp4 official-logo.png badge-track.json output.mp4 --report badge-report.json
+```
+
+示例引导文件（坐标和帧号用自己的）：
+
+```json
+{
+  "width": 1280,
+  "height": 720,
+  "rigid_badge": {
+    "source_color": "#603744",
+    "edge_color": "#9A1317",
+    "max_anchor_gap": 24,
+    "failure": "hide",
+    "anchors": [
+      {"frame": 0, "state": "front", "roi": [590, 355, 110, 55]},
+      {"frame": 22, "state": "front", "roi": [660, 362, 95, 50]},
+      {"frame": 23, "state": "edge", "roi": [718, 362, 32, 48]},
+      {"frame": 28, "state": "hidden"},
+      {"frame": 41, "state": "front", "roi": [510, 352, 90, 55]},
+      {"frame": 62, "state": "front", "roi": [572, 350, 115, 60]}
+    ]
+  }
+}
+```
+
+- 搜索框 `[x,y,width,height]` 用原尺寸像素。连续同状态锚帧之间只插值搜索框（以及可选取色），不是插值徽章。不同状态之间保持上一个状态，直到新的锚帧。单个可疑区域无覆盖；有多个相似候选时不选其一。可用 `failure: "error"` 遇到不可靠的可见帧即停，不写结果。
+- 可为单个锚点加 `source_color` 适应灯光变化，或设置全段 `edge_source_color`。可酌情调 `color_tolerance`（默认 26；过宽可能接近背景）。透明字形图稿用 `face_color` 指定新底色；有完整有色底的 RGBA 图稿可以省略。默认边缘继承新底色，也可显式设置 `edge_color`。极细、颜色无法分辨、被挡或过曝时可能跳过。前景手工遮挡仍可用，但不能用本模式自动抠手或补画被挡面；复杂遮挡优先标不可见。
+- 使用 Pillow、NumPy 和带 `setts` 的 FFmpeg（建议 5.1 或更新），此模式不要求 OpenCV。接受兼容的 MP4/MOV（有明确时长、视频起始 PTS 为 0 的 SDR 素材），支持原始 CFR/VFR 视频时间戳和兼容原声音轨；导出后核对每帧时间戳及每个音频包的内容和时间。不符合限制的文件会报错；很长或异常密集的 VFR 镜头应先按镜头拆开。视频重新编码，不承诺合成区域外的压缩像素逐位相同。旧模式仍按原规则用 CFR。
+
+Use **guided rigid-badge mode** only when an existing, color-distinct badge is visible. Mark small search windows and explicitly label front, edge, and hidden spans. The original contour drives the front replacement; a visible narrow edge receives color only, never letters. Uncertain or hidden frames are left alone, which may leave the old mark visible. This is not automatic cloth tracking, 3D pose recovery, or occlusion detection. In compatible MP4/MOV files, video timestamps and copied audio packets are verified against the source.
+
 ## v0.2：位移跟踪与前景遮挡
 
 [5 秒对比：衣料位移与前景遮挡](demo/preview/motion-v0.2.mp4)
